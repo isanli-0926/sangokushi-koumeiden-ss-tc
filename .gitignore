@@ -1,0 +1,38 @@
+# Copyrighted original ROMs, unpacked binaries, and generated disc images (NEVER commit!)
+orig_disc/
+build/
+dist/
+preview/
+data/extracted/
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.iso
+*.ISO
+*.mdf
+*.mds
+*.img
+*.chd
+*.ppm
+
+# Font binaries (commercial fonts must NEVER be published; WenQuanYi 15px auto-downloads at build time)
+assets/fonts/*.ttf
+assets/fonts/*.otf
+assets/fonts/*.ttc
+assets/fonts/*.dfont
+assets/fonts/*.bdf
+assets/fonts/*.hex
+
+# Compiled native binaries
+tools/ecc_mode1
+tools/sc2tc_cf
+tests/saturn_headless
+
+# OS & Python artifacts
+.DS_Store
+__pycache__/
+*.py[cod]
+*.tmp
+*.log
+.venv/
