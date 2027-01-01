@@ -34,7 +34,7 @@ from font_builder import (
     FontCompiler,
 )
 from iso_tool import rebuild_disc
-from mods import ModContext, apply_mods, resolve_mods
+from mods import ModContext, apply_mods, collect_mod_strings, resolve_mods
 from patch_graphics import build_patched_nl
 from sh2_patcher import APMainPatcher, PRG_BASE
 
@@ -380,6 +380,10 @@ def build_localized_rom(
                 else:
                     register_text(tm.get(rec["id"], rec["jp"]), is_snr=True)
 
+    # Register any extra TC strings required by enabled Step 2 modular patches (empty for vanilla/bugfix!)
+    for mod_txt in collect_mod_strings(profile=profile, extra_mods=extra_mods):
+        register_text(mod_txt)
+
     # Ensure all non-SNR characters also appear in freq counter (with weight 1)
     total_freq = Counter(snr_freq)
     for ch in all_chars:
@@ -487,12 +491,14 @@ def build_localized_rom(
         snr_stats[f"SNR{n}"] = st
         print(f"  Repacked SNR{n}D/M.E2: {st}")
 
-    # 8. Apply optional modular patches (e.g. --profile bugfix or future Step 2 mods)
+    # 8. Apply optional modular patches (e.g. --profile bugfix or --profile enhanced)
+    cfg = dict(mod_config or {})
+    cfg.setdefault("orig_core_dir", str(ORIG_CORE))
     mod_ctx = ModContext(
         patcher=patcher,
         overrides=overrides,
         font_compiler=fc,
-        config=mod_config or {},
+        config=cfg,
     )
     applied_mods = apply_mods(mod_ctx, profile=profile, extra_mods=extra_mods)
     overrides["AP_MAIN.PRG"] = patcher.get_bytes()
@@ -527,7 +533,7 @@ def main():
     ap = argparse.ArgumentParser(description="Repack Sega Saturn《三国志孔明传》Traditional Chinese ROM")
     ap.add_argument("--verify-identity", action="store_true", help="Verify 100% lossless round-trip without translations")
     ap.add_argument("--name", default=None, help="Output disc base name in dist/ (default auto-derived from profile)")
-    ap.add_argument("--profile", default="vanilla", help="Build profile: vanilla | bugfix")
+    ap.add_argument("--profile", default="vanilla", help="Build profile: vanilla | bugfix | enhanced")
     ap.add_argument("--mod", action="append", default=[], help="Additional modular patch name(s) to enable")
     ap.add_argument("--orig-dir", type=Path, default=None, help="Directory with original JP Track 1/2 BIN files")
     ap.add_argument("--skip-iso", action="store_true", help="Build patched core files only, skip 502MB ISO rebuild")

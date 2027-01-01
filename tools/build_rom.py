@@ -82,7 +82,7 @@ def ensure_extracted(orig_dir: Path = None):
 def main():
     ap = argparse.ArgumentParser(description="Build Sega Saturn《三國志孔明傳》Traditional Chinese BIN/CUE")
     ap.add_argument("--name", default=None, help="Output base name under dist/ (default: Koumeiden_TC or Koumeiden_TC_<profile>)")
-    ap.add_argument("--profile", default="vanilla", help="Build profile: vanilla (pure TC) | bugfix (TC + original ROM bug fixes)")
+    ap.add_argument("--profile", default="vanilla", help="Build profile: vanilla (pure TC) | bugfix (TC + ROM bug fixes) | enhanced (bugfix + New Game Mod Menu + 6 Step 2 modules)")
     ap.add_argument("--mod", action="append", default=[], help="Additional modular patch(es) to enable")
     ap.add_argument("--orig-dir", type=Path, default=None, help="Directory with original JP Track 1/2 BIN files")
     ap.add_argument("--skip-iso", action="store_true", help="Only build build/patched_core/, skip 502MB ISO rebuild")

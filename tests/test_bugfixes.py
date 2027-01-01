@@ -293,10 +293,10 @@ def test_benign_exploits_preserved(orig: bytes, patched: bytes):
     assert patched[0x00211BD4 - PRG_BASE : 0x00211C14 - PRG_BASE] == orig[0x00211BD4 - PRG_BASE : 0x00211C14 - PRG_BASE]
     # 2. Band (軍楽隊 class 29) MP-regen aura @ 0x0021D854..0x0021D908 untouched
     assert patched[0x0021D854 - PRG_BASE : 0x0021D908 - PRG_BASE] == orig[0x0021D854 - PRG_BASE : 0x0021D908 - PRG_BASE]
-    # 3. Level-up EXP loop @ 0x00212248..0x002122D4 untouched
-    assert patched[0x00212248 - PRG_BASE : 0x002122D4 - PRG_BASE] == orig[0x00212248 - PRG_BASE : 0x002122D4 - PRG_BASE]
-    # 4. Kongming lifespan init (180/100/80) @ 0x0020F142..0x0020F18A untouched
-    assert patched[0x0020F142 - PRG_BASE : 0x0020F18A - PRG_BASE] == orig[0x0020F142 - PRG_BASE : 0x0020F18A - PRG_BASE]
+    # 3. Level-up EXP loop (EXP -= 100 & >= 100 re-loop) @ 0x002122AA..0x002122D4 untouched
+    assert patched[0x002122AA - PRG_BASE : 0x002122D4 - PRG_BASE] == orig[0x002122AA - PRG_BASE : 0x002122D4 - PRG_BASE]
+    # 4. Kongming vanilla lifespan constants (180/100/80) @ 0x0020F15E..0x0020F18A untouched
+    assert patched[0x0020F15E - PRG_BASE : 0x0020F18A - PRG_BASE] == orig[0x0020F15E - PRG_BASE : 0x0020F18A - PRG_BASE]
     print("[PASS] Benign exploits preserved 100% (Qinglong, dual band MP aura, retreat-keep-EXP)")
 
 
