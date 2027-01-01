@@ -34,6 +34,7 @@ from font_builder import (
     FontCompiler,
 )
 from iso_tool import rebuild_disc
+from mods import ModContext, apply_mods, resolve_mods
 from patch_graphics import build_patched_nl
 from sh2_patcher import APMainPatcher, PRG_BASE
 
@@ -301,8 +302,18 @@ def verify_identity_roundtrip():
     print("\nALL PHASE 1 REPACKER IDENTITY ROUND-TRIP TESTS PASSED 100.00%!")
 
 
-def build_localized_rom(base_name: str, out_dir: Path = DIST_DIR, skip_iso: bool = False, orig_dir: Path = None):
-    """Full end-to-end localized ROM build reading data/extracted/ + data/translations/."""
+def build_localized_rom(
+    base_name: str,
+    out_dir: Path = DIST_DIR,
+    skip_iso: bool = False,
+    orig_dir: Path = None,
+    profile: str = "vanilla",
+    extra_mods: list = None,
+    mod_config: dict = None,
+):
+    """Full end-to-end localized ROM build reading data/extracted/ + data/translations/ + optional mods."""
+    # Validate profile/mods upfront before spending time compiling fonts
+    resolve_mods(profile=profile, extra_mods=extra_mods)
     ro_data = load_json(EXT_DIR / "ap_main_rodata.json")
     places_data = load_json(EXT_DIR / "ap_main_places.json")
     extra_data = load_json(EXT_DIR / "ap_main_extra.json")
@@ -462,7 +473,6 @@ def build_localized_rom(base_name: str, out_dir: Path = DIST_DIR, skip_iso: bool
     # 7. Patch GRP/NL.BIN (Title Screen credit + Blue & Green CONFIG bitmaps) & repack all 6 SNR pairs!
     new_nl = build_patched_nl()
     overrides = {
-        "AP_MAIN.PRG": patcher.get_bytes(),
         "GRP/NL.BIN": new_nl,
         "SNR/BAKDATA.E2": new_bak,
         "SNR/DMES.E2": new_dmes,
@@ -476,6 +486,16 @@ def build_localized_rom(base_name: str, out_dir: Path = DIST_DIR, skip_iso: bool
         overrides[f"SNR/SNR{n}M.E2"] = new_m
         snr_stats[f"SNR{n}"] = st
         print(f"  Repacked SNR{n}D/M.E2: {st}")
+
+    # 8. Apply optional modular patches (e.g. --profile bugfix or future Step 2 mods)
+    mod_ctx = ModContext(
+        patcher=patcher,
+        overrides=overrides,
+        font_compiler=fc,
+        config=mod_config or {},
+    )
+    applied_mods = apply_mods(mod_ctx, profile=profile, extra_mods=extra_mods)
+    overrides["AP_MAIN.PRG"] = patcher.get_bytes()
 
     tail_used = patcher.tail_cursor_va - 0x002EB400
     tail_free = 0x002FF800 - patcher.tail_cursor_va
@@ -506,7 +526,9 @@ def build_localized_rom(base_name: str, out_dir: Path = DIST_DIR, skip_iso: bool
 def main():
     ap = argparse.ArgumentParser(description="Repack Sega Saturn《三国志孔明传》Traditional Chinese ROM")
     ap.add_argument("--verify-identity", action="store_true", help="Verify 100% lossless round-trip without translations")
-    ap.add_argument("--name", default="Koumeiden_TC", help="Output disc base name in dist/")
+    ap.add_argument("--name", default=None, help="Output disc base name in dist/ (default auto-derived from profile)")
+    ap.add_argument("--profile", default="vanilla", help="Build profile: vanilla | bugfix")
+    ap.add_argument("--mod", action="append", default=[], help="Additional modular patch name(s) to enable")
     ap.add_argument("--orig-dir", type=Path, default=None, help="Directory with original JP Track 1/2 BIN files")
     ap.add_argument("--skip-iso", action="store_true", help="Build patched core files only, skip 502MB ISO rebuild")
     args = ap.parse_args()
@@ -514,7 +536,14 @@ def main():
     if args.verify_identity:
         verify_identity_roundtrip()
     else:
-        build_localized_rom(args.name, skip_iso=args.skip_iso, orig_dir=args.orig_dir)
+        default_name = "Koumeiden_TC" if (args.profile == "vanilla" and not args.mod) else f"Koumeiden_TC_{args.profile}"
+        build_localized_rom(
+            args.name or default_name,
+            skip_iso=args.skip_iso,
+            orig_dir=args.orig_dir,
+            profile=args.profile,
+            extra_mods=args.mod,
+        )
 
 
 if __name__ == "__main__":

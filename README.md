@@ -83,18 +83,36 @@ cd sangokushi-koumeiden-ss-tc
 # 2. 一鍵建置繁體中文光碟（約 15 秒完成）
 # 會自動編譯 ecc_mode1、下載開源文泉驛 15px 字庫（核對 SHA-256）、解包原盤、修補並校驗全部 213,681 扇區
 python3 tools/build_rom.py --orig-dir "/path/to/Sangokushi Koumeiden (Japan)"
+
+# （選用）建置「原版 Bug 修復版」繁中光碟（保留原版難度與經典良性秘技，僅修復 6 項原盤實錘 Bug）
+python3 tools/build_rom.py --profile bugfix --name Koumeiden_TC_bugfix --orig-dir "/path/to/Sangokushi Koumeiden (Japan)"
 ```
 
 完成後即可在 `dist/` 取得可直接運行的光碟鏡像：
-- `dist/Koumeiden_TC.cue`
-- `dist/Koumeiden_TC (Track 1).bin`
-- `dist/Koumeiden_TC (Track 2).bin`
+- 純淨漢化版（`--profile vanilla`，預設）：`dist/Koumeiden_TC.cue`
+- 原版 Bug 修復版（`--profile bugfix`）：`dist/Koumeiden_TC_bugfix.cue`
+
+### 🛠️ 選用模組：原版 Bug 修復包（`--profile bugfix`）
+
+透過 `tools/mods/bugfix.py` 以可插拔模組實作，**原版數值、難度與三大經典良性秘技（雙青龍偃月刀、雙軍樂隊互刷經驗、撤退保留經驗）100% 原樣保留**，僅針對 SH-2 反彙編實錘的 6 項原盤程式／資料缺陷進行精準修復：
+
+| 編號 | 修復項目 | 說明 |
+| :--- | :--- | :--- |
+| `BUG-01` | 物理閃避率無符號下溢 | 修正 `VA 0x0021D4D4` 高敏捷高階防守方 `100 - dodge < 0` 下溢成 `0xFFFFFFxx` 反而變成 **100% 必中**的嚴重 Bug，改為有符號運算並保底 `[5%, 100%]` 命中率。 |
+| `BUG-02` | 格擋減傷分支寫反與位元組回繞 | 修正 `VA 0x0021D5C2` 格擋條件跳轉反轉（原版 `防 > 攻` 零減傷、`防 <= 攻` 反而誤減傷最高 50%）及 `0x0021D5EE` 差值超過 255 回繞問題。 |
+| `BUG-03` | 空部隊越界哨兵死碼（全盤 3 處） | 修正 `0x0021D488`（物理傷害）、`0x00221BCC`（策略修正）、`0x0023F33C`（戰場狀態/HP 事件）對 `extu.b(0xFF)` 誤與 `0x0000FFFF` 判等導致越界讀寫 RAM 的 Bug。 |
+| `BUG-04` | 裝備加成槽位迴圈不一致 | 統一攻／防／智／移動（`0x00211852` 等 4 處）與敏捷／UI 面板一致僅掃描前 3 格裝備槽（`0..2`）；四本回血兵書（`0x0021D7C2`）維持全 13 格掃描不變。 |
+| `BUG-05` | 食糧隊→物資隊轉職技能斷層 | 修正 `0x00284734` 策略學習表，使 `物資隊(28)` 完整繼承 `食糧隊(27)` 全部 10 項回復／援軍／施療策略並保留既有技能（共 19 項）。 |
+| `BUG-06` | 漏放絕版策略書補回商店 | 將原盤全流程 0 來源的 2 本正式定價策略書（`#139 大山嵐之書`、`#145 大洪水之書`，各 7,000 金）補回五丈原與函谷關道具店。 |
 
 ### 執行全套自動化回歸測試
 
 ```bash
 # 驗證 12,618 條譯文覆蓋率、二進位邊界、SH-2 迷你解譯器實跑全部 2,836 字形、以及 Mode 1 全扇區 ECC
 KOUMEIDEN_ORIG_DIR="/path/to/Sangokushi Koumeiden (Japan)" python3 tests/test_full_rom.py
+
+# 若建置了 --profile bugfix，可執行 SH-2 機器碼前後對照與良性秘技保留專項測試
+python3 tests/test_bugfixes.py
 
 # （選用）驗證零翻譯無損回環：證明解包→重組 SNR0~5D/M、IP.E2、DMES.E2、BAKDATA.E2 達 100% 位元一致
 python3 tools/repack_all.py --verify-identity
@@ -122,9 +140,11 @@ python3 tools/repack_all.py --verify-identity
 │   ├── iso_tool.py          # 無損 ISO9660 + BIN/CUE 串流重建工具
 │   ├── ecc_mode1.c          # ECMA-130 Mode 1 2352B EDC + P/Q ECC 高速編碼與校驗器
 │   ├── tc_validator.py      # 繁中譯文自動檢核器（printf / 假名殘留 / 字庫覆蓋 / 對話框換行）
-│   └── sc2tc.py             # 簡轉繁與三國專名異體校正工具
+│   ├── sc2tc.py             # 簡轉繁與三國專名異體校正工具
+│   └── mods/                # 可插拔模組化補丁系統（vanilla / bugfix 與未來加強版模組）
 └── tests/
     ├── test_full_rom.py     # 全量自動化回歸測試套件（譯文、二進位邊界、SH-2 實跑、ECC 校驗）
+    ├── test_bugfixes.py     # 原版 Bug 修復 SH-2 實跑前後對照與良性秘技保留驗證套件
     ├── test_sh2_hook.py     # 內建週期精確迷你 SH-2 解譯器，直接實跑驗證修補後的字庫檢索碼
     └── saturn_headless.c    # 無頭 libretro（yabause）自動化截圖測試驅動程式
 ```

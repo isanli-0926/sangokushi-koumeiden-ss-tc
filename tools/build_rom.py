@@ -81,21 +81,32 @@ def ensure_extracted(orig_dir: Path = None):
 
 def main():
     ap = argparse.ArgumentParser(description="Build Sega Saturn《三國志孔明傳》Traditional Chinese BIN/CUE")
-    ap.add_argument("--name", default="Koumeiden_TC", help="Output base name under dist/")
+    ap.add_argument("--name", default=None, help="Output base name under dist/ (default: Koumeiden_TC or Koumeiden_TC_<profile>)")
+    ap.add_argument("--profile", default="vanilla", help="Build profile: vanilla (pure TC) | bugfix (TC + original ROM bug fixes)")
+    ap.add_argument("--mod", action="append", default=[], help="Additional modular patch(es) to enable")
     ap.add_argument("--orig-dir", type=Path, default=None, help="Directory with original JP Track 1/2 BIN files")
     ap.add_argument("--skip-iso", action="store_true", help="Only build build/patched_core/, skip 502MB ISO rebuild")
     ap.add_argument("--no-ecc-verify", action="store_true", help="Skip final Mode 1 ECC sector verification")
     args = ap.parse_args()
 
+    out_name = args.name or ("Koumeiden_TC" if (args.profile == "vanilla" and not args.mod) else f"Koumeiden_TC_{args.profile}")
+
     ensure_ecc_binary()
     ensure_font()
     ensure_extracted(orig_dir=args.orig_dir)
-    cue = build_localized_rom(args.name, out_dir=ROOT / "dist", skip_iso=args.skip_iso, orig_dir=args.orig_dir)
+    cue = build_localized_rom(
+        out_name,
+        out_dir=ROOT / "dist",
+        skip_iso=args.skip_iso,
+        orig_dir=args.orig_dir,
+        profile=args.profile,
+        extra_mods=args.mod,
+    )
     if cue and not args.no_ecc_verify:
-        t1 = cue.parent / f"{args.name} (Track 1).bin"
+        t1 = cue.parent / f"{out_name} (Track 1).bin"
         print(f"\nRunning ECMA-130 Mode 1 ECC verification on {t1.name}...")
         subprocess.run([str(ECC_BIN), "verify", str(t1)], check=True)
-        print(f"\nSUCCESS: Ready-to-play Traditional Chinese Saturn disc: {cue}")
+        print(f"\nSUCCESS: Ready-to-play Traditional Chinese Saturn disc ({args.profile}): {cue}")
 
 
 if __name__ == "__main__":
