@@ -124,6 +124,58 @@ def test_translations():
     tot_all = sum(x[1] for x in stats.values())
     for k, (done, total, errs, bs) in stats.items():
         print(f"  PASS {k:18s}: {done:5d}/{total:5d} (0 errs, 0 escapes)")
+
+    # Layout & 3-line pagination alignment invariants (Saturn dialogue box geometry)
+    def vlen(s: str) -> float:
+        return sum(0.5 if ord(c) < 0x80 else 1.0 for c in s)
+
+    open_q = ("「", "（", "『")
+    layout_errs = []
+    for n in range(6):
+        sd = json.loads((EXT_DIR / f"snr{n}.json").read_text(encoding="utf-8"))
+        tr = json.loads((TR_DIR / f"snr{n}.json").read_text(encoding="utf-8"))
+        for b in sd["blocks"]:
+            for r in b["records"]:
+                if r.get("opcode") == "0x00":
+                    for ln in r["lines"]:
+                        eid = f"{r['id']}_l{ln['line_idx']}"
+                        lines = tr[eid].split("\n")
+                        for li, s in enumerate(lines):
+                            if vlen(s) > 15.0 + 1e-6:
+                                layout_errs.append(f"{eid} L{li} width {vlen(s)} > 15: {s!r}")
+                            if li > 0 and s and s[0] in open_q and (li % 3 != 0):
+                                layout_errs.append(f"{eid} L{li} misaligned opener {s[0]!r}")
+    for b in ip_ext:
+        for e in b["entries"]:
+            eid = e["id"]
+            lines = ip_tr[eid].split("\n")
+            for li, s in enumerate(lines):
+                if vlen(s) > 18.0 + 1e-6:
+                    layout_errs.append(f"{eid} L{li} width {vlen(s)} > 18: {s!r}")
+                if li > 0 and s and s[0] in open_q and (li % 3 != 0):
+                    layout_errs.append(f"{eid} L{li} misaligned opener {s[0]!r}")
+    for e in ro_ext["entries"]:
+        if not e["translatable"]:
+            continue
+        eid = e["id"]
+        cat = e.get("category")
+        if cat == "world_briefing":
+            lines = ro_tr[eid].split("\n")
+            for li, s in enumerate(lines):
+                if vlen(s) > 15.0 + 1e-6:
+                    layout_errs.append(f"{eid} L{li} width {vlen(s)} > 15: {s!r}")
+                if li > 0 and s and s[0] in open_q and (li % 3 != 0):
+                    layout_errs.append(f"{eid} L{li} misaligned opener {s[0]!r}")
+        elif cat == "item_desc":
+            lines = ro_tr[eid].split("\n")
+            if len(lines) > 2:
+                layout_errs.append(f"{eid} item_desc has {len(lines)} > 2 lines")
+            for li, s in enumerate(lines):
+                if vlen(s) > 18.0 + 1e-6:
+                    layout_errs.append(f"{eid} L{li} item_desc width {vlen(s)} > 18: {s!r}")
+
+    assert not layout_errs, f"Layout/pagination invariant violations ({len(layout_errs)}): {layout_errs[:5]}"
+    print(f"  PASS Layout/Paging: 0 overflows (<=15/18 chars), 0 misaligned 3-line page breaks!")
     print(f"  TOTAL TRANSLATED: {tot_done:,}/{tot_all:,} strings (100.00%)\n")
 
 

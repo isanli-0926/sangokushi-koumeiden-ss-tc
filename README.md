@@ -42,6 +42,8 @@
   - `SNR/DMES.E2`（50 條）：全部 50 條武將敗退台詞（嚴格滿足原版 `add #2, r4` 偶數字節與無 `0x73` 限制、16 字滿寬排版）。
   - `SNR/IP.E2`（364 條）：全部 5 區塊城鎮／營帳民眾與將士對話。
   - `SNR/SNR0~5D/M.E2`（9,992 條）：全六卷主線、支線、單挑、選項、勝利條件與章節標題（100% 精確腳本位元組碼偏移重定位，零覆蓋、零越界）。
+- **對話框滿寬排版與智慧翻頁優化（`tools/reflow_translations.py`）**：
+  - 依土星對話框硬體寬度（有頭像框 `15` 全形字、無頭像營帳框 `18` 全形字、道具說明 `17` 全形字）與 3 行翻頁規則重排 **5,259 條**譯文（零字詞改動）：徹底修復 **465 處**多氣泡翻頁錯位與 **39 處**右邊框超寬風險，並以智能折衷策略自動合併 **622 處**日版因假名過長被迫拆頁的連貫長句，同時 100% 保留原版刻意留空行的戲劇停頓演出。
 - **1:1 原生點陣字庫 + SH-2 雙字庫掛鉤（零模糊、零陰影切邊）**：
   - 採用開源 **文泉驛點陣宋體 15px**（構建時自動從官方 Release 下載並核對 SHA-256），透過純 Python TrueType `glyf` 輪廓 1:1 精確提取 `14×14` 點陣（完整覆蓋全部 **2,836 / 2,836** 繁中用字，含 `郃、郿、巂、闓、璝、綝、釭` 等三國罕見字，**0 回退、0 缺字**），天然保留第 15 行與第 15 列空白給土星 `(+1, +1)` 硬體陰影。
   - 掛鉤 `AP_MAIN.PRG` `VA 0x002087E4`（`find_kanji_index`）跳轉至 `VA 0x002EB400` 無堆疊、防下溢雙字庫二分搜尋（Bank 0 沿用原字庫槽 `2,172` 字＋Bank 1 置於 Work RAM-L 尾端 `664` 字），`.bss` 區域 100% 未動，Work RAM-L 尾端仍餘 **57 KB** 空間。
@@ -86,11 +88,15 @@ python3 tools/build_rom.py --orig-dir "/path/to/Sangokushi Koumeiden (Japan)"
 
 # （選用）建置「原版 Bug 修復版」繁中光碟（保留原版難度與經典良性秘技，僅修復 6 項原盤實錘 Bug）
 python3 tools/build_rom.py --profile bugfix --name Koumeiden_TC_bugfix --orig-dir "/path/to/Sangokushi Koumeiden (Japan)"
+
+# （選用）建置「模組化加強版」繁中光碟（內建 Bug 修復基底＋開局模組開關選單＋全部 6 大加強模組）
+python3 tools/build_rom.py --profile enhanced --name Koumeiden_TC_enhanced --orig-dir "/path/to/Sangokushi Koumeiden (Japan)"
 ```
 
 完成後即可在 `dist/` 取得可直接運行的光碟鏡像：
 - 純淨漢化版（`--profile vanilla`，預設）：`dist/Koumeiden_TC.cue`
 - 原版 Bug 修復版（`--profile bugfix`）：`dist/Koumeiden_TC_bugfix.cue`
+- 模組化加強版（`--profile enhanced`）：`dist/Koumeiden_TC_enhanced.cue`
 
 ### 🛠️ 選用模組：原版 Bug 修復包（`--profile bugfix`）
 
@@ -105,6 +111,19 @@ python3 tools/build_rom.py --profile bugfix --name Koumeiden_TC_bugfix --orig-di
 | `BUG-05` | 食糧隊→物資隊轉職技能斷層 | 修正 `0x00284734` 策略學習表，使 `物資隊(28)` 完整繼承 `食糧隊(27)` 全部 10 項回復／援軍／施療策略並保留既有技能（共 19 項）。 |
 | `BUG-06` | 漏放絕版策略書補回商店 | 將原盤全流程 0 來源的 2 本正式定價策略書（`#139 大山嵐之書`、`#145 大洪水之書`，各 7,000 金）補回五丈原與函谷關道具店。 |
 
+### 🌟 選用模組：模組化加強版（`--profile enhanced`）
+
+建立在 `bugfix` 基底之上，並於標題畫面選擇「從頭開始」時彈出**原生土星模組開關選單**（支援一鍵切換「完整加強版（全開）」／「純修原版（全關）」與 6 項獨立開關，寫入各存檔槽獨立記憶，完全相容舊版存檔；嚴格保留原版三大良性秘技，不改動任何武將原始兵種，亦不加入快進與 6 個隱藏策略）：
+
+| 模組名 | 實作檔案 | 內容摘要 |
+| :--- | :--- | :--- |
+| `newgame_menu` | `tools/mods/newgame_menu.py` | 標題「從頭開始」彈出原生模組設定介面（按 B 返回標題）；按存檔獨立持久化開關與 17 位元 99,999 金錢（完全隱藏佔位槽位）。 |
+| `legendary_passives` | `tools/mods/legendary_passives.py` | 補完原盤預留未寫的 `7 / 9 / 10 / 11` 四組共 11 件神器被動特效（物理必中＋赤兔山林地形 1 消、鋸齒刀無視 25% 防禦、暴率 +15% 與 1.35× 暴傷、免暴／免混亂中毒／策傷 -25%），並更新 11 件道具說明。 |
+| `horse_archer_t3` | `tools/mods/horse_archer_t3.py` | 新增弓騎系三階「**連弩騎兵**（`#43`）」：`#16 弩騎兵` Lv.30 可升格，移 7／速 7／射程 3，解鎖全系列連弩（`#60..#65`），含定製 **B1 版「白馬銀鎧・近衛連弩」** 地圖精靈（`HEX/HEXU.BIN`）與三連箭雨戰鬥動畫（`HEX/HEXC.BIN`），並將策略表安全擴充至 `56×64`。 |
+| `ally_stats` / `enemy_stats` | `tools/mods/stat_presets.py` | 我方 41 名冷門／輔助／北伐／南蠻武將與敵方 37 名中後期名將 Boss 四維精調（頂級主力與雜兵不動，**0 兵種改動**）。 |
+| `fangshifu_drop` | `tools/mods/fangshifu_drop.py` | 將原盤絕版仙袍 `#90 方士服` 投入三章二幕街亭撤退戰必經寶箱（`SNR3D.E2+0x8FAD`，史實／IF 雙線皆可取得，動態服從開局開關）。 |
+| `qol` | `tools/mods/qol.py` | 劇情離隊自動卸裝回倉庫（含主裝 `0..2` 與背包 `3..12`，保護雙青龍偃月刀）、金錢上限 `99,999`、孔明壽命 1.5 倍（`270/150/120`，上限 `300`）、城鎮／名冊／狀態介面即時顯示孔明壽命。 |
+
 ### 執行全套自動化回歸測試
 
 ```bash
@@ -113,6 +132,9 @@ KOUMEIDEN_ORIG_DIR="/path/to/Sangokushi Koumeiden (Japan)" python3 tests/test_fu
 
 # 若建置了 --profile bugfix，可執行 SH-2 機器碼前後對照與良性秘技保留專項測試
 python3 tests/test_bugfixes.py
+
+# 若建置了 --profile enhanced，可執行全套 Step 2 SH-2 虛擬機指令級實跑測試
+python3 tests/test_enhanced.py
 
 # （選用）驗證零翻譯無損回環：證明解包→重組 SNR0~5D/M、IP.E2、DMES.E2、BAKDATA.E2 達 100% 位元一致
 python3 tools/repack_all.py --verify-identity
@@ -140,11 +162,13 @@ python3 tools/repack_all.py --verify-identity
 │   ├── iso_tool.py          # 無損 ISO9660 + BIN/CUE 串流重建工具
 │   ├── ecc_mode1.c          # ECMA-130 Mode 1 2352B EDC + P/Q ECC 高速編碼與校驗器
 │   ├── tc_validator.py      # 繁中譯文自動檢核器（printf / 假名殘留 / 字庫覆蓋 / 對話框換行）
+│   ├── reflow_translations.py # 確定性對話框滿寬重排與 3 行翻頁對齊工具（方案 3 智能折衷）
 │   ├── sc2tc.py             # 簡轉繁與三國專名異體校正工具
-│   └── mods/                # 可插拔模組化補丁系統（vanilla / bugfix 與未來加強版模組）
+│   └── mods/                # 可插拔模組化補丁系統（vanilla / bugfix / enhanced 與自訂模組組合）
 └── tests/
     ├── test_full_rom.py     # 全量自動化回歸測試套件（譯文、二進位邊界、SH-2 實跑、ECC 校驗）
     ├── test_bugfixes.py     # 原版 Bug 修復 SH-2 實跑前後對照與良性秘技保留驗證套件
+    ├── test_enhanced.py     # 模組化加強版 SH-2 虛擬機全功能指令級驗證套件
     ├── test_sh2_hook.py     # 內建週期精確迷你 SH-2 解譯器，直接實跑驗證修補後的字庫檢索碼
     └── saturn_headless.c    # 無頭 libretro（yabause）自動化截圖測試驅動程式
 ```

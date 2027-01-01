@@ -1035,9 +1035,9 @@ class TCValidator:
         return errs
 
 
-def wrap_dialogue_box(text: str, max_width: int = 16, newline: str = "\n", indent_after_quote: bool = True) -> str:
+def wrap_dialogue_box(text: str, max_width: int = 15, newline: str = "\n", indent_after_quote: bool = True) -> str:
     """
-    Preserve existing good line breaks, or softly wrap overly long lines (> max_width + 2)
+    Preserve existing good line breaks, or softly wrap overly long lines (> max_width)
     so Saturn dialogue/narration boxes never clip off-screen!
     """
     # Normalize newlines first
@@ -1049,7 +1049,7 @@ def wrap_dialogue_box(text: str, max_width: int = 16, newline: str = "\n", inden
         def vlen(s: str) -> float:
             return sum(0.5 if ord(c) < 0x80 else 1.0 for c in s)
 
-        if vlen(ln) <= max_width + 1:
+        if vlen(ln) <= max_width:
             out_lines.append(ln)
             continue
         # Soft-wrap this line
