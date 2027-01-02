@@ -74,7 +74,7 @@ def ensure_extracted(orig_dir: Path = None):
         print("Unpacking core game files from original Japanese disc...")
         unpack_core_files(orig_core, orig_dir=orig_dir)
     ext_dir = ROOT / "data/extracted"
-    if not (ext_dir / "snr5.json").exists() or not (ext_dir / "ap_main_rodata.json").exists():
+    if not (ext_dir / "snr5.json").exists() or not (ext_dir / "ap_main_rodata.json").exists() or not (ext_dir / "hexz_battles.json").exists():
         print("Extracting pointer & script metadata into data/extracted/...")
         extract_all.main()
 

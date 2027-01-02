@@ -574,17 +574,32 @@ def extract_snr_pair(snr_idx: int, d_bytes: bytes, m_bytes: bytes):
     }
 
 
+def extract_hexz_battles(hexz: bytes):
+    """Extract all 50 CRLF-delimited battle stage titles at HEX/HEXZ.BIN[0x06239C:0x06263C]."""
+    start, end = 0x06239C, 0x06263C
+    raw_lines = hexz[start:end].split(b"\r\n")[:50]
+    assert len(raw_lines) == 50, f"Expected 50 battle titles in HEXZ.BIN, got {len(raw_lines)}"
+    return [
+        {"id": i, "jp": decode_koei_sjis(ln)}
+        for i, ln in enumerate(raw_lines)
+    ]
+
+
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     prg = (ORIG_CORE / "AP_MAIN.PRG").read_bytes()
     bak = (ORIG_CORE / "SNR/BAKDATA.E2").read_bytes()
     dmes = (ORIG_CORE / "SNR/DMES.E2").read_bytes()
     ip = (ORIG_CORE / "SNR/IP.E2").read_bytes()
+    hexz = (ORIG_CORE / "HEX/HEXZ.BIN").read_bytes()
 
     rodata, places, extra = extract_ap_main(prg)
     (OUT_DIR / "ap_main_rodata.json").write_text(json.dumps(rodata, ensure_ascii=False, indent=2), encoding="utf-8")
     (OUT_DIR / "ap_main_places.json").write_text(json.dumps(places, ensure_ascii=False, indent=2), encoding="utf-8")
     (OUT_DIR / "ap_main_extra.json").write_text(json.dumps(extra, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    hexz_battles = extract_hexz_battles(hexz)
+    (OUT_DIR / "hexz_battles.json").write_text(json.dumps(hexz_battles, ensure_ascii=False, indent=2), encoding="utf-8")
 
     npcs, items = extract_bakdata(bak)
     (OUT_DIR / "bakdata_npcs.json").write_text(json.dumps(npcs, ensure_ascii=False, indent=2), encoding="utf-8")

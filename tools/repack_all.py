@@ -321,6 +321,7 @@ def build_localized_rom(
     items_data = load_json(EXT_DIR / "bakdata_items.json")
     dmes_data = load_json(EXT_DIR / "dmes.json")
     ip_data = load_json(EXT_DIR / "ip_e2.json")
+    hexz_data = load_json(EXT_DIR / "hexz_battles.json")
     snr_datas = [load_json(EXT_DIR / f"snr{n}.json") for n in range(6)]
 
     # Load all available translation overlays
@@ -331,7 +332,12 @@ def build_localized_rom(
     tr_items = load_overlay("bakdata_items.json")
     tr_dmes = load_overlay("dmes.json")
     tr_ip = load_overlay("ip_e2.json")
+    tr_hexz = load_overlay("hexz_battles.json")
     tr_snrs = [load_overlay(f"snr{n}.json") for n in range(6)]
+
+    # Dedicated centered label for save-media menu row 1 (VA 0x0028B0D0), which originally
+    # string-pooled unpadded 'カートリッジＲＡＭ' (9 full-width chars) with inline menus.
+    CART_MENU_CENTERED = "　　　記憶卡　　　"
 
     # 1. Gather ALL final characters & SNR*M frequencies so FontCompiler assigns top-83 to 1-byte compression!
     snr_freq = Counter()
@@ -369,6 +375,9 @@ def build_localized_rom(
     for blk in ip_data:
         for ent in blk["entries"]:
             register_text(tr_ip.get(ent["id"], ent["jp"]))
+    for ent in hexz_data:
+        register_text(tr_hexz.get(str(ent["id"]), ent["jp"]))
+    register_text(CART_MENU_CENTERED)
     for n, sd in enumerate(snr_datas):
         tm = tr_snrs[n]
         for blk in sd["blocks"]:
@@ -446,7 +455,7 @@ def build_localized_rom(
         foff = int(ent["file_off"], 16)
         patcher.write_at_va(PRG_BASE + foff, enc.ljust(9, b"\x00"))
 
-    # Extra standalone .data message @ 0x087270
+    # Extra standalone .data message @ 0x087270 + 8 missed .rodata strings
     for ent in extra_data:
         txt = tr_extra.get(ent["id"], ent["jp"])
         enc = fc.encode_prg_str(txt)
@@ -454,6 +463,10 @@ def build_localized_rom(
             raise ValueError(f"Extra {ent['id']}: {len(enc)} B > {ent['max_bytes']} B")
         foff = int(ent["file_off"], 16)
         patcher.write_at_va(PRG_BASE + foff, enc + b"\x00")
+
+    # Center save-media menu row 1 (VA 0x0028B0D0) without adding padding to inline '記憶卡' strings
+    cart_centered_va = patcher.alloc_tail(fc.encode_prg_str(CART_MENU_CENTERED) + b"\x00", align=4)
+    patcher.write_at_va(0x0028B0D0, struct.pack(">I", cart_centered_va))
 
     # 4. Repack DMES.E2 (and update hardcoded u16 size @ AP_MAIN 0x018AA6 if needed!)
     new_dmes = repack_dmes(dmes_data, tr_dmes, fc.encode_prg_str, fc.encode_prg_str("　"))
@@ -474,10 +487,21 @@ def build_localized_rom(
     orig_ip = (ORIG_CORE / "SNR/IP.E2").read_bytes()
     new_ip = repack_ip_e2(ip_data, orig_ip, tr_ip, fc.encode_prg_str)
 
+    # 6b. Patch HEX/HEXZ.BIN battle stage titles (50 CRLF-delimited lines @ 0x06239C..0x06263C, 672 B)
+    orig_hexz = bytearray((ORIG_CORE / "HEX/HEXZ.BIN").read_bytes())
+    hexz_s, hexz_e = 0x06239C, 0x06263C
+    hexz_lines = [fc.encode_prg_str(tr_hexz.get(str(ent["id"]), ent["jp"])) for ent in hexz_data]
+    hexz_blob = b"\r\n".join(hexz_lines) + b"\r\n"
+    if len(hexz_blob) > (hexz_e - hexz_s):
+        raise ValueError(f"HEXZ.BIN battle titles {len(hexz_blob)} B > {hexz_e - hexz_s} B budget!")
+    orig_hexz[hexz_s:hexz_e] = hexz_blob.ljust(hexz_e - hexz_s, b"\x00")
+    new_hexz = bytes(orig_hexz)
+
     # 7. Patch GRP/NL.BIN (Title Screen credit + Blue & Green CONFIG bitmaps) & repack all 6 SNR pairs!
     new_nl = build_patched_nl()
     overrides = {
         "GRP/NL.BIN": new_nl,
+        "HEX/HEXZ.BIN": new_hexz,
         "SNR/BAKDATA.E2": new_bak,
         "SNR/DMES.E2": new_dmes,
         "SNR/IP.E2": new_ip,

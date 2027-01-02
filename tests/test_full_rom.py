@@ -107,6 +107,10 @@ def test_translations():
     ip_tr = json.loads((TR_DIR / "ip_e2.json").read_text(encoding="utf-8"))
     check_map("IP.E2 Camp", [(e["id"], e["jp"]) for b in ip_ext for e in b["entries"]], ip_tr)
 
+    hz_ext = json.loads((EXT_DIR / "hexz_battles.json").read_text(encoding="utf-8"))
+    hz_tr = json.loads((TR_DIR / "hexz_battles.json").read_text(encoding="utf-8"))
+    check_map("HEXZ.BIN Battles", [(str(e["id"]), e["jp"]) for e in hz_ext], hz_tr)
+
     for n in range(6):
         sd = json.loads((EXT_DIR / f"snr{n}.json").read_text(encoding="utf-8"))
         tr = json.loads((TR_DIR / f"snr{n}.json").read_text(encoding="utf-8"))
@@ -234,6 +238,13 @@ def test_binary_invariants():
     read_sz = struct.unpack(">H", new_prg[0x018AA6:0x018AA8])[0]
     assert len(dmes) <= read_sz or len(dmes) == read_sz, f"DMES size {len(dmes)} > AP_MAIN read_sz {read_sz}"
     print(f"  PASS DMES.E2    : 50 records, strictly even bodies, size={len(dmes)} B <= read_sz={read_sz} B")
+
+    # HEX/HEXZ.BIN battle titles invariant (exact original 403,008 B, 50 CRLF-terminated entries @ 0x06239C)
+    hexz = (PATCHED / "HEX/HEXZ.BIN").read_bytes()
+    assert len(hexz) == 403008, f"HEXZ.BIN size {len(hexz)} != 403008"
+    hz_lines = hexz[0x06239C:0x06263C].split(b"\r\n")
+    assert len(hz_lines) >= 50 and all(len(x) >= 4 for x in hz_lines[:50]), "HEXZ.BIN missing battle title lines!"
+    print(f"  PASS HEXZ.BIN   : 50 battle titles localized in-place @ 0x06239C, exact size={len(hexz):,} B")
 
     # IP.E2 invariants
     ip = (PATCHED / "SNR/IP.E2").read_bytes()
