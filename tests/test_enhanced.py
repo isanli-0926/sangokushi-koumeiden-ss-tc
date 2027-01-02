@@ -432,7 +432,7 @@ def test_newgame_menu(prg: bytes):
     vm.r[4] = GAMESTATE_VA
     vm.r[5] = save_buf
     vm.run(0x002081B4, {0xDEADBEEF})
-    assert vm.r8(GOLD_HI_VA) == 0x03
+    assert vm.r8(GOLD_HI_VA) == 0x5B, f"Expected magic 0x58|0x03=0x5B, got 0x{vm.r8(GOLD_HI_VA):02X}"
 
     # Wipe GameState and LOAD back from save_buf
     vm.write_bytes(GAMESTATE_VA, b"\x00" * 310)
@@ -444,20 +444,33 @@ def test_newgame_menu(prg: bytes):
     assert vm.r32(GAMESTATE_VA + 16) == 88888, f"17-bit gs16 lost: {vm.r32(GAMESTATE_VA + 16)}"
     assert vm.r8(MOD_FLAGS_VA) == 0x2B, f"mod_flags lost: 0x{vm.r8(MOD_FLAGS_VA):02X}"
 
-    # Verify vanilla save compatibility (gold = 12,345, warehouse[253..254] == 0)
+    # Verify Enhanced save with gold < 65,536 (12,345 -> GOLD_HI_VA == 0x58)
     vm.write_bytes(GAMESTATE_VA, b"\x00" * 310)
     vm.w32(GAMESTATE_VA + 0, 12345)
     vm.reset_regs()
     vm.r[4] = GAMESTATE_VA
     vm.r[5] = save_buf
     vm.run(0x002081B4, {0xDEADBEEF})
-    assert vm.r8(GOLD_HI_VA) == 0 and vm.r8(MOD_FLAGS_VA) == 0
+    assert vm.r8(GOLD_HI_VA) == 0x58 and vm.r8(MOD_FLAGS_VA) == 0
     vm.write_bytes(GAMESTATE_VA, b"\x00" * 310)
     vm.reset_regs()
     vm.r[4] = GAMESTATE_VA
     vm.r[5] = save_buf
     vm.run(0x002080EE, {0xDEADBEEF})
     assert vm.r32(GAMESTATE_VA + 0) == 12345 and vm.r8(MOD_FLAGS_VA) == 0
+
+    # Regression test for 65,536 prologue gold bug: uninitialized heap garbage (0xFF/0x01/0x03/0x81)
+    # in save_buf warehouse[253] (save_buf + 20 + 253 = save_buf + 273) MUST NOT set bit 16!
+    for garbage in (0x00, 0x01, 0x03, 0x81, 0xFF):
+        vm.write_bytes(save_buf, b"\x00" * 310)
+        vm.w8(save_buf + 20 + 253, garbage)
+        vm.write_bytes(GAMESTATE_VA, b"\x00" * 310)
+        vm.reset_regs()
+        vm.r[4] = GAMESTATE_VA
+        vm.r[5] = save_buf
+        vm.run(0x002080EE, {0xDEADBEEF})
+        assert vm.r32(GAMESTATE_VA + 0) == 0, f"Garbage 0x{garbage:02X} falsely triggered gold={vm.r32(GAMESTATE_VA + 0)}"
+        assert vm.r32(GAMESTATE_VA + 16) == 0, f"Garbage 0x{garbage:02X} falsely triggered gs16={vm.r32(GAMESTATE_VA + 16)}"
     print("[PASS] newgame_menu: interactive toggles, B-cancel 0xFFFF, 17-bit gold 99,999 save/load, vanilla compat, wh UI caps")
 
 

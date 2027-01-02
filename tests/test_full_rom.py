@@ -89,7 +89,7 @@ def test_translations():
 
     ex_ext = json.loads((EXT_DIR / "ap_main_extra.json").read_text(encoding="utf-8"))
     ex_tr = json.loads((TR_DIR / "ap_main_extra.json").read_text(encoding="utf-8"))
-    check_map("AP_MAIN extra", [(e["id"], e["jp"]) for e in ex_ext], ex_tr)
+    check_map("AP_MAIN extra", [(e["id"], e["jp"]) for e in ex_ext], ex_tr, check_printf=True)
 
     npc_ext = json.loads((EXT_DIR / "bakdata_npcs.json").read_text(encoding="utf-8"))
     npc_tr = json.loads((TR_DIR / "bakdata_npcs.json").read_text(encoding="utf-8"))
@@ -188,7 +188,31 @@ def test_binary_invariants():
     bss_s, bss_e = 0x08907C, 0x0CFA6C
     assert new_prg[bss_s:bss_e] == orig_prg[bss_s:bss_e], "AP_MAIN.PRG .bss region was modified!"
     assert PRG_BASE + len(new_prg) <= 0x002FF800, f"AP_MAIN.PRG end VA 0x{PRG_BASE+len(new_prg):08X} > 0x002FF800!"
-    print(f"  PASS AP_MAIN.PRG: size={len(new_prg):,} B, end_VA=0x{PRG_BASE+len(new_prg):08X}, .bss 100% untouched")
+    # Verify zero untranslated pointer-referenced Japanese UI strings remain in AP_MAIN .rodata
+    ro_ext = json.loads((EXT_DIR / "ap_main_rodata.json").read_text(encoding="utf-8"))
+    known_vas = {int(e["va"], 16) for e in ro_ext["entries"]}
+    for e in json.loads((EXT_DIR / "ap_main_extra.json").read_text(encoding="utf-8")):
+        known_vas.add(PRG_BASE + int(e["file_off"], 16))
+    for e in json.loads((EXT_DIR / "ap_main_places.json").read_text(encoding="utf-8")):
+        known_vas.add(PRG_BASE + int(e["file_off"], 16))
+    missed_ui = []
+    for off in range(0, len(orig_prg) - 3, 4):
+        va = struct.unpack(">I", orig_prg[off : off + 4])[0]
+        if 0x00261000 <= va < 0x0028D07C and not (0x0026DA68 <= va < 0x0027E8E8) and va not in known_vas:
+            if struct.unpack(">I", new_prg[off : off + 4])[0] != va:
+                continue
+            toff = va - PRG_BASE
+            end = orig_prg.find(b"\x00", toff, min(len(orig_prg), toff + 160))
+            if end > toff and new_prg[toff:end] == orig_prg[toff:end]:
+                try:
+                    txt = orig_prg[toff:end].decode("cp932")
+                    real_jp = sum(1 for c in txt if (0x3040 <= ord(c) <= 0x30FF) or (0x4E00 <= ord(c) <= 0x9FFF))
+                    if real_jp >= 1 and all(ord(c) >= 0x20 or c in "\r\n\t\x1b" for c in txt):
+                        missed_ui.append((hex(va), txt))
+                except Exception:
+                    pass
+    assert not missed_ui, f"Untranslated pointer-referenced Japanese strings in AP_MAIN.PRG: {missed_ui[:5]}"
+    print(f"  PASS AP_MAIN.PRG: size={len(new_prg):,} B, end_VA=0x{PRG_BASE+len(new_prg):08X}, .bss 100% untouched, 0 missed UI strings")
 
     # DMES.E2 invariants
     dmes = (PATCHED / "SNR/DMES.E2").read_bytes()

@@ -47,7 +47,11 @@ from mods.sh2_asm import (
     read_at_va,
 )
 
-# Native Saturn engine routines (verified in AP_MAIN.PRG)
+# Magic 6-bit signature stamped into bits 7..2 of GOLD_HI_VA (warehouse[253])
+# so uninitialized heap garbage during INIT_GAMESTATE (MSAVE.E2 is only 96 B inside a
+# 24 KB unzeroed buffer!) or untouched vanilla saves NEVER falsely trigger bit 16 (65,536 gold)!
+GOLD_HI_MAGIC    = 0x58
+GOLD_HI_MASK     = 0xFC
 FN_NEW_GAME      = 0x0020F42C
 FN_MENU_WIDGET   = 0x0021B6E8
 FN_MEMCPY        = 0x00243732
@@ -157,8 +161,7 @@ def _install_save_load_hooks(patcher) -> Dict[str, Any]:
         a.push(13)
         a.mov(4, 13)
         a.stsl_pr()
-        # Pack bit 16 of @(0, r13) -> bit 0, and bit 16 of @(16, r13) -> bit 1 into GOLD_HI_VA!
-        # Wait: only write into r13+287 (= r13 + 34 + 253) so this works for ANY GameState struct ptr r13!
+        # Pack magic 0x58 | (bit1 << 1) | bit0 into *(r13 + 287) (warehouse[253])!
         a.mov_l_ld(13, 0)         # r0 = gs->gold (@0, r13)
         a.shlr16(0)               # r0 >>= 16
         a.and_imm(1)              # r0 &= 1
@@ -167,7 +170,9 @@ def _install_save_load_hooks(patcher) -> Dict[str, Any]:
         a.shlr16(0)
         a.and_imm(1)
         a.shll(0)                 # bit1 = ((gs16 >> 16) & 1) << 1
-        a.or_(0, 1)               # r1 = packed gold_hi_bits
+        a.or_(0, 1)               # r1 = packed gold_hi_bits (0..3)
+        a.mov_imm(GOLD_HI_MAGIC, 2)
+        a.or_(2, 1)               # r1 = 0x58 | bits (magic-stamped!)
         a.mov_w_pc(287, 0)        # r0 = 34 + 253 = 287
         a.mov_b_st_r0(1, 13)      # *(r13 + 287) = r1
         # Replay captured 0x002081BE: mov.l @r13, r2 and jump to 0x002081C0
@@ -196,9 +201,16 @@ def _install_save_load_hooks(patcher) -> Dict[str, Any]:
         # Complete the final memcpy(r4=r14, r5=r13+289, r6=8)
         a.jsr(3)
         a.mov(14, 4)
-        # Unpack gold_hi_bits from *(uint8*)(r13 + 287)!
+        # Unpack gold_hi_bits ONLY if upper 6 bits carry our exact 0x58 magic signature!
+        # Prevents uninitialized MSAVE heap garbage (e.g. 0xFF/0x01 during INIT_GAMESTATE)
+        # or vanilla saves from falsely setting bit 16 (65,536 gold)!
         a.mov_w_pc(287, 0)
         a.mov_b_ld_r0(13, 1)      # r1 = *(r13 + 287)
+        a.extu_b(1, 1)
+        a.mov(1, 0)
+        a.and_imm(GOLD_HI_MASK)   # r0 = r1 & 0xFC (zero-extended)
+        a.cmp_eq_imm(GOLD_HI_MAGIC)
+        a.bf("skip_g16")          # Not an Enhanced save -> leave low-16 gold untouched!
         a.mov_imm(1, 2)
         a.shll16(2)               # r2 = 0x00010000 (65536)
         a.mov(1, 0)
@@ -356,8 +368,8 @@ def apply_newgame_menu(ctx) -> Dict[str, Any]:
     orig_f1ce = struct.pack(">5H", 0x6AD3, 0xD934, 0x935C, 0xD231, 0x6E22)
 
     def build_init_gs_post(a: SH2Asm):
-        # If @r15 == 0 (New Game), re-write pending_mod_flags into MOD_FLAGS_VA (which warehouse zero loop cleared!)
-        # and ensure GOLD_HI_VA == 0!
+        # If @r15 == 0 (New Game), re-write pending_mod_flags into MOD_FLAGS_VA (which warehouse zero loop cleared!),
+        # stamp GOLD_HI_VA = GOLD_HI_MAGIC (0 high bits), and strictly mask GameState+0/+16 to low 16 bits!
         a.mov_l_ld(15, 0)
         a.tst(0, 0)
         a.bf("skip_restore")
@@ -365,9 +377,17 @@ def apply_newgame_menu(ctx) -> Dict[str, Any]:
         a.mov_l_ld(1, 2)
         a.mov_l_pc(MOD_FLAGS_VA, 1)
         a.mov_b_st(2, 1)
-        a.mov_imm(0, 2)
+        a.mov_imm(GOLD_HI_MAGIC, 2)
         a.mov_l_pc(GOLD_HI_VA, 1)
         a.mov_b_st(2, 1)
+        # Belt-and-suspenders: guarantee New Game gold & gs16 never retain stray bit 16 from MSAVE heap!
+        a.mov_l_pc(GAMESTATE_VA, 1)
+        a.mov_l_ld(1, 2)
+        a.extu_w(2, 2)
+        a.mov_l_st(2, 1)
+        a.mov_l_ld_disp(16, 1, 2)
+        a.extu_w(2, 2)
+        a.mov_l_st_disp(2, 16, 1)
         a.label("skip_restore")
         # Replay 0x0020F1CE..0x0020F1D6:
         a.mov(13, 10)

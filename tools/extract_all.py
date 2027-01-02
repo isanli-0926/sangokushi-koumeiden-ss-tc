@@ -324,14 +324,28 @@ def extract_ap_main(prg: bytes):
             "jp": decode_koei_sjis(raw),
         })
 
-    # 3. Standalone .data message @ 0x087270
-    extra_raw = prg[0x087270:0x087290].split(b"\x00", 1)[0]
-    extra = [{
-        "id": "data_087270",
-        "file_off": "0x087270",
-        "max_bytes": 31,
-        "jp": decode_koei_sjis(extra_raw),
-    }]
+    # 3. Standalone .data message @ 0x087270 + 8 .rodata UI strings whose 4-byte aligned
+    #    starts immediately follow a non-zero byte (missed by null-preceded boundary scan)
+    extra_specs = [
+        ("ro_05fbcc", 0x05FBCC, 11),   # 字幕あり
+        ("ro_06158c", 0x06158C, 11),   # ステレオ
+        ("ro_061a90", 0x061A90, 7),    # 売値
+        ("ro_062c34", 0x062C34, 27),   # %sは、被害を受けなかった
+        ("ro_063034", 0x063034, 11),   # 所有道具 (officer status item header)
+        ("ro_06360c", 0x06360C, 79),   # Prologue force-map briefing
+        ("ro_0644a0", 0x0644A0, 11),   # 新規データ
+        ("ro_067614", 0x067614, 31),   # ディレクトリ情報が足りません\n%s
+        ("data_087270", 0x087270, 31), # その部隊には実行できません
+    ]
+    extra = []
+    for eid, foff, max_b in extra_specs:
+        raw = prg[foff : foff + max_b + 1].split(b"\x00", 1)[0]
+        extra.append({
+            "id": eid,
+            "file_off": f"0x{foff:06X}",
+            "max_bytes": max_b,
+            "jp": decode_koei_sjis(raw),
+        })
 
     return {"entries": rodata_entries, "tables": meta_tables}, places, extra
 
