@@ -12,6 +12,12 @@ Hardware / Engine constraints verified directly against AP_MAIN.PRG:
       max 18 full-width chars/line, 3 lines/page.
   - Battle objectives & town tasks (SNR Op 0x30, CRLF):
       max 15 full-width chars/line; numbered items (一、 / 二、) stay on separate lines.
+  - World-map big narration boxes (SNR Op 0x08, CRLF):
+      max 17 full-width chars/line (paired with +8px left-margin hook @ 0x0021B520 for
+      symmetric 9px left / 10px right margins), 6 lines/page.
+      Every page aligns strictly to 6 lines; single-page/short pages (<= 4 lines)
+      receive 1 leading blank '\u3000' line for balanced vertical centering (Option A);
+      letter/edict/epigraph signatures are right-aligned to col 17 with a clean gap.
   - AP_MAIN item descriptions (`item_desc`):
       max 17 full-width chars/line, <= 2 lines.
   - AP_MAIN force-map briefings (`world_briefing`, Kongming portrait):
@@ -39,7 +45,7 @@ import json
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 EXT_DIR = ROOT / "data/extracted"
@@ -79,6 +85,7 @@ def wrap_balanced(
     first_prefix: str = "",
     cont_prefix: str = "",
     max_w: int = 15,
+    no_split_indices: Optional[set] = None,
 ) -> List[str]:
     """
     Two-pass balanced punctuation-aware DP line wrapper (Knuth-Plass style):
@@ -179,6 +186,8 @@ def wrap_balanced(
                 # Penalize overly short non-last line (< 7 chars unless sentence end or short exclamation)
                 if w < 7.0 and last_ch not in "。！？":
                     bad += int((7.0 - w) * 110)
+                if no_split_indices and j in no_split_indices:
+                    bad += 1800
             cand = (lines_here, bad + rem_bad, j)
             if cand < best:
                 best = cand
@@ -366,6 +375,290 @@ def reflow_dialogue_option3(
     return new_tc, {"merged": merged_count, "padded": pad_count}
 
 
+def _parse_op08_items(text: str) -> List[Tuple[str, str]]:
+    """Parse SNR Op 0x08 text into [('para', unwrapped_body) | ('raw', verbatim_line), ...]."""
+    items: List[Tuple[str, str]] = []
+    cur: Optional[str] = None
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        if not raw.strip("\u3000 "):
+            if cur is not None:
+                items.append(("para", cur))
+                cur = None
+            continue
+        # Right-aligned letter/edict/attribution lines (>= 4 leading full-width spaces)
+        # or classic epigraph quotes starting with 『 ... 』
+        is_epigraph_cont = (
+            bool(items)
+            and items[-1][0] == "raw"
+            and items[-1][1].startswith("『")
+            and raw.startswith("\u3000")
+            and "』" in raw
+        )
+        if raw.startswith("\u3000\u3000\u3000\u3000") or raw.startswith("『") or is_epigraph_cont:
+            if cur is not None:
+                items.append(("para", cur))
+                cur = None
+            items.append(("raw", raw))
+            continue
+        if raw.startswith("\u3000"):
+            if cur is not None:
+                items.append(("para", cur))
+            cur = raw[1:]
+        else:
+            cur = raw if cur is None else (cur + raw)
+    if cur is not None:
+        items.append(("para", cur))
+    return items
+
+
+_PROTECTED_TERMS_CACHE: Optional[List[str]] = None
+
+
+def _get_protected_terms() -> List[str]:
+    """Load officer names, place names, and core Three Kingdoms terms to avoid mid-name line splits."""
+    global _PROTECTED_TERMS_CACHE
+    if _PROTECTED_TERMS_CACHE is not None:
+        return _PROTECTED_TERMS_CACHE
+    terms = {
+        "諸葛亮", "諸葛珪", "諸葛玄", "諸葛豐", "諸葛", "司馬懿", "司馬", "夏侯", "公孫",
+        "皇甫", "太史", "孔明", "玄德", "雲長", "翼德", "子龍", "孟德", "仲謀", "公瑾",
+        "伯約", "董卓", "黃巾", "獻帝", "劉協", "漢室", "先祖", "遺志", "西元", "建安",
+        "光和", "初平", "黃武", "延熙", "景耀", "赤壁", "官渡", "三國", "丞相", "太守",
+        "將軍", "都督", "皇帝", "天子", "勢力", "威信", "千丈", "神算", "鬼謀", "荊州",
+        "江陵", "新野", "合肥", "益州", "漢中", "徐州", "五丈原", "出兵", "慘敗", "霸主",
+    }
+    for fn in ("bakdata_npcs.json", "ap_main_places.json"):
+        p = TR_DIR / fn
+        if p.exists():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            for v in data.values():
+                if isinstance(v, str) and 2 <= len(v) <= 4:
+                    terms.add(v)
+    _PROTECTED_TERMS_CACHE = sorted(terms, key=len, reverse=True)
+    return _PROTECTED_TERMS_CACHE
+
+
+def _find_no_split_indices(body: str) -> set:
+    """Return break indices j inside `body` that would slice a known officer/place/compound term."""
+    bad = set()
+    for term in _get_protected_terms():
+        start = 0
+        tlen = len(term)
+        while True:
+            idx = body.find(term, start)
+            if idx == -1:
+                break
+            for k in range(1, tlen):
+                bad.add(idx + k)
+            start = idx + 1
+    return bad
+
+
+def wrap_book_fill(
+    body: str,
+    first_prefix: str = "\u3000",
+    cont_prefix: str = "",
+    max_w: int = 17,
+    no_split_indices: Optional[set] = None,
+) -> List[str]:
+    """
+    Book-style right-flush DP wrapper for wide narration blocks (SNR Op 0x08):
+      - Pass 1: strict minimum line count L within `max_w`.
+      - Pass 2: fills every non-last line close to `max_w` (penalizing `(max_w - w)^2`
+        so the right edge aligns cleanly like a printed book instead of shrinking lines
+        to `total/L`), while still preferring natural punctuation breaks near the right
+        margin, avoiding officer/place/compound splits, and preventing tiny orphan tails.
+    """
+    if not body:
+        return [first_prefix] if first_prefix else [""]
+
+    n = len(body)
+    cap_first = max_w - disp_len(first_prefix)
+    cap_cont = max_w - disp_len(cont_prefix)
+    INF = 10**12
+
+    dp = [(INF, INF, -1)] * (n + 1)
+    dp[n] = (0, 0, -1)
+
+    for i in range(n - 1, -1, -1):
+        cap = cap_first if i == 0 else cap_cont
+        pfx_w = disp_len(first_prefix if i == 0 else cont_prefix)
+        w = 0.0
+        best = (INF, INF, -1)
+        for j in range(i + 1, n + 1):
+            w += 0.5 if ord(body[j - 1]) < 0x80 else 1.0
+            if w > cap + 1e-6:
+                break
+            if not _can_break(body, j):
+                continue
+            rem_lines, rem_bad, _ = dp[j]
+            if rem_lines == INF:
+                continue
+            lw = w + pfx_w
+            if j == n:
+                bad = 0
+                if i > 0:
+                    if lw <= 2.0:
+                        bad += 3000
+                    elif lw <= 4.0:
+                        bad += 1200
+            else:
+                # Strongly reward filling right up to max_w for clean book-block right edge
+                rag = max_w - lw
+                bad = int((rag ** 2) * 140)
+                last_ch = body[j - 1]
+                if last_ch in "。！？":
+                    bad -= 600
+                elif last_ch in "，、；：":
+                    bad -= 300
+                elif last_ch in "…—」』）》】":
+                    bad -= 200
+                # Avoid leaving 1 char dangling right before punctuation on next line
+                if j + 1 < n and body[j + 1] in "，。、！？：；…—」』）》】":
+                    bad += 450
+                if no_split_indices and j in no_split_indices:
+                    bad += 900
+            cand = (1 + rem_lines, bad + rem_bad, j)
+            if cand < best:
+                best = cand
+
+        if best[0] == INF:
+            w = 0.0
+            for j in range(i + 1, n + 1):
+                w += 0.5 if ord(body[j - 1]) < 0x80 else 1.0
+                if w > cap + 1e-6:
+                    break
+                rem_lines, rem_bad, _ = dp[j]
+                if rem_lines < INF:
+                    cand = (1 + rem_lines, 50000 + rem_bad, j)
+                    if cand < best:
+                        best = cand
+        dp[i] = best
+
+    out = []
+    idx = 0
+    while idx < n:
+        nxt = dp[idx][2]
+        out.append((first_prefix if idx == 0 else cont_prefix) + body[idx:nxt])
+        idx = nxt
+    return out
+
+
+def reflow_op08(
+    jp: str,
+    tc: str,
+    max_w: int = 17,
+    page_lines: int = 6,
+) -> Tuple[str, dict]:
+    """
+    Reflow SNR Op 0x08 (world-map big narration / letter / edict box, CRLF):
+      - Strict <= 17 full-width chars/line (paired with +8px left-margin hook @ 0x0021B520
+        for symmetric 9px left / 10px right padding inside the 290px inner frame).
+      - Keeps paragraphs full and balanced (minimum line count with punctuation preference
+        and officer/place/compound-word split protection — no sparse 9-char short stubs).
+      - Preserves multi-page boundaries strictly aligned to 6 lines/page.
+      - Right-aligns special letter/edict/attribution signatures cleanly to `max_w` (17).
+      - Option A vertical centering: prose pages with <= 4 lines get 1 leading '\u3000'
+        blank line so they sit balanced in the center of the 6-line box.
+    """
+    nl = "\r\n" if "\r\n" in tc else "\n"
+    tc_items = _parse_op08_items(tc)
+    if not tc_items:
+        return tc, {"pages": 1, "centered": 0}
+
+    # Partition TC items into pages matching JP's 6-line multi-page structure
+    jp_lines = jp.replace("\r\n", "\n").split("\n")
+    jp_pages = [jp_lines[k : k + page_lines] for k in range(0, len(jp_lines), page_lines)]
+    pages_items: List[List[Tuple[str, str]]] = []
+    if len(jp_pages) > 1:
+        jp_counts = [len(_parse_op08_items("\n".join(pg))) for pg in jp_pages]
+        if sum(jp_counts) == len(tc_items):
+            pos = 0
+            for cnt in jp_counts:
+                pages_items.append(tc_items[pos : pos + cnt])
+                pos += cnt
+        else:
+            pages_items = [tc_items]
+    else:
+        pages_items = [tc_items]
+
+    out_lines: List[str] = []
+    centered_pages = 0
+
+    for pi, p_items in enumerate(pages_items):
+        # 1. Balanced minimum-line wrap with proper-noun/compound split protection (full, even lines!)
+        wrapped_blocks: List[Tuple[str, List[str], str]] = []
+        for kind, content in p_items:
+            if kind == "raw":
+                line_out = content
+                if content.startswith("\u3000\u3000\u3000\u3000"):
+                    body_sig = content.lstrip("\u3000")
+                    pad_n = max(4, int(max_w - disp_len(body_sig)))
+                    line_out = ("\u3000" * pad_n) + body_sig
+                wrapped_blocks.append(("raw", [line_out], content))
+            else:
+                ns = _find_no_split_indices(content)
+                wl = wrap_book_fill(content, first_prefix="\u3000", cont_prefix="", max_w=max_w, no_split_indices=ns)
+                wrapped_blocks.append(("para", wl, content))
+
+        # 2. Assemble page lines with signature gap & Option A vertical centering
+        has_sig = any(k == "raw" and l[0].startswith("\u3000\u3000\u3000\u3000") for k, l, _ in wrapped_blocks)
+        has_epigraph = any(k == "raw" and l[0].startswith("『") for k, l, _ in wrapped_blocks)
+        page_body: List[str] = []
+        for bi, (kind, wl, _) in enumerate(wrapped_blocks):
+            if (
+                kind == "raw"
+                and wl[0].startswith("\u3000\u3000\u3000\u3000")
+                and page_body
+                and (len(page_body) + 1 + len(wl) <= page_lines)
+            ):
+                if pi > 0 and len(page_body) + 2 + len(wl) <= page_lines:
+                    page_body.extend(["\u3000", "\u3000"])
+                else:
+                    page_body.append("\u3000")
+            page_body.extend(wl)
+
+        # Option A vertical centering: add 1 leading '\u3000' when prose page <= 4 lines
+        # (or epigraph page <= 5 lines), matching JP's classic narration framing!
+        if has_epigraph and len(page_body) <= page_lines - 1:
+            page_body = ["\u3000"] + page_body
+            centered_pages += 1
+        elif not has_sig and not has_epigraph and len(page_body) <= 4:
+            page_body = ["\u3000"] + page_body
+            centered_pages += 1
+
+        # Pad non-final pages to exact multiple of `page_lines` (6 lines/page!)
+        if pi < len(pages_items) - 1:
+            if len(page_body) > page_lines:
+                raise AssertionError(
+                    f"Op 0x08 non-final page {pi} exceeded {page_lines} lines ({len(page_body)}): {page_body!r}"
+                )
+            while len(page_body) < page_lines:
+                page_body.append("\u3000")
+        else:
+            if len(page_body) > page_lines:
+                raise AssertionError(
+                    f"Op 0x08 final page {pi} exceeded {page_lines} lines ({len(page_body)}): {page_body!r}"
+                )
+
+        out_lines.extend(page_body)
+
+    new_tc = nl.join(out_lines)
+
+    # Strict 100% content preservation check (ignoring right-align padding width changes on signature lines)
+    def norm_items(s: str):
+        return [(k, v.lstrip("\u3000") if (k == "raw" and v.startswith("\u3000\u3000\u3000\u3000")) else v) for k, v in _parse_op08_items(s)]
+
+    assert norm_items(tc) == norm_items(new_tc), (
+        f"Op 0x08 content mismatch!\nOLD: {tc!r}\nNEW: {new_tc!r}"
+    )
+    # Strict line width check
+    for ln in out_lines:
+        assert disp_len(ln) <= max_w + 1e-6, f"Op 0x08 line too wide ({disp_len(ln)}): {ln!r}"
+
+    return new_tc, {"pages": len(pages_items), "centered": centered_pages}
+
+
 def reflow_op30(tc: str, max_w: int = 15) -> str:
     """Reflow SNR Op 0x30 (battle victory conditions & town objectives, CRLF)."""
     nl = "\r\n" if "\r\n" in tc else "\n"
@@ -433,6 +726,7 @@ def process_all(apply: bool = False, check_only: bool = False) -> int:
         "snr_merged": [],
         "snr_pause_kept": [],
         "snr_bug_fixed": [],
+        "op08": [],
         "ip_e2": [],
         "op30": [],
         "item_desc": [],
@@ -484,6 +778,21 @@ def process_all(apply: bool = False, check_only: bool = False) -> int:
                                 examples_changed["snr_single"].append((eid, old_tc, new_tc))
                             elif len(parse_bubbles(old_tc)) > 1 and info["merged"] == 0 and len(examples_changed["snr_pause_kept"]) < 5:
                                 examples_changed["snr_pause_kept"].append((eid, old_tc, new_tc))
+                elif op == "0x08":
+                    eid = rec["id"]
+                    jp = rec["jp"]
+                    old_tc = tr[eid]
+                    new_tc, info = reflow_op08(jp, old_tc, max_w=17, page_lines=6)
+                    again_tc, _ = reflow_op08(jp, new_tc, max_w=17, page_lines=6)
+                    assert again_tc == new_tc, f"Non-idempotent Op 0x08 on {eid}:\n1: {new_tc!r}\n2: {again_tc!r}"
+                    stats["snr_op08_total"] += 1
+                    stats["snr_op08_centered"] += info["centered"]
+                    if new_tc != old_tc:
+                        stats["snr_op08_changed"] += 1
+                        file_changed += 1
+                        tr[eid] = new_tc
+                        if len(examples_changed["op08"]) < 6:
+                            examples_changed["op08"].append((eid, old_tc, new_tc))
                 elif op == "0x30":
                     eid = rec["id"]
                     old_tc = tr[eid]
@@ -594,6 +903,7 @@ def process_all(apply: bool = False, check_only: bool = False) -> int:
     print(f"  SNR Op 0x00   : {stats['snr_op0_changed']:,}/{stats['snr_op0_total']:,} changed | "
           f"pages {stats['snr_op0_pages_before']:,} -> {stats['snr_op0_pages_after']:,} | "
           f"merged {stats['snr_op0_merged_bubbles']:,} bubbles | fixed {stats['snr_op0_misaligned_fixed']:,} misaligned")
+    print(f"  SNR Op 0x08   : {stats['snr_op08_changed']:,}/{stats['snr_op08_total']:,} changed | centered {stats['snr_op08_centered']:,} pages")
     print(f"  SNR Op 0x30   : {stats['snr_op30_changed']:,}/{stats['snr_op30_total']:,} changed")
     print(f"  SNR/IP.E2     : {stats['ip_changed']:,}/{stats['ip_total']:,} changed | merged {stats['ip_merged_bubbles']:,} bubbles")
     print(f"  AP item_desc  : {stats['item_desc_changed']:,}/{stats['item_desc_total']:,} changed")
@@ -602,6 +912,7 @@ def process_all(apply: bool = False, check_only: bool = False) -> int:
 
     total_changes = (
         stats["snr_op0_changed"]
+        + stats["snr_op08_changed"]
         + stats["snr_op30_changed"]
         + stats["ip_changed"]
         + stats["item_desc_changed"]

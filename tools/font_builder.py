@@ -36,13 +36,27 @@ KOEI_GAIJI_UNI = {
     0xF0A2: "洱", 0xF0A3: "巂",
 }
 
-# Fixed Shift-JIS punctuation codes used by SNR*M.E2 decompressor (0x73..0x76) & space
+# Fixed Shift-JIS codes required by AP_MAIN.PRG at runtime:
+#   - 0x8140 ('　'): full-width space (checked at VA 0x00208E50 & Bank 0 slot 0 fallback)
+#   - 0x8141/42/48/49 ('、。？！'): SNR*M.E2 1-byte decompressor (0x73..0x76)
+#   - 0x824F..0x8258 ('０'..'９'): emitted dynamically by %w formatter (VA 0x0021BF82 / 0x00208B68)
+#     for battle turn banners, damage logs, bonus EXP, max stat boosts & floating numbers!
 FIXED_CODES = {
     "　": 0x8140,
     "、": 0x8141,
     "。": 0x8142,
     "？": 0x8148,
     "！": 0x8149,
+    "０": 0x824F,
+    "１": 0x8250,
+    "２": 0x8251,
+    "３": 0x8252,
+    "４": 0x8253,
+    "５": 0x8254,
+    "６": 0x8255,
+    "７": 0x8256,
+    "８": 0x8257,
+    "９": 0x8258,
 }
 
 # SNR*M 1-byte compressed codepoint range (83 slots: 0x20..0x72 -> 0x827F + b)

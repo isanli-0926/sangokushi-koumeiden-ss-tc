@@ -335,9 +335,12 @@ def build_localized_rom(
     tr_hexz = load_overlay("hexz_battles.json")
     tr_snrs = [load_overlay(f"snr{n}.json") for n in range(6)]
 
-    # Dedicated centered label for save-media menu row 1 (VA 0x0028B0D0), which originally
-    # string-pooled unpadded 'カートリッジＲＡＭ' (9 full-width chars) with inline menus.
+    # Dedicated centered labels for shared strings that are left-aligned at one XREF and
+    # centered inside a fixed-width box at another XREF:
+    # - VA 0x0028B0D0: save-media menu row 1 ('カートリッジＲＡＭ', 18 cols)
+    # - VA 0x0024609C: uninitialized backup popup line 3 ('（初期化されていません）', 24 cols @ X=8)
     CART_MENU_CENTERED = "　　　記憶卡　　　"
+    UNINIT_POPUP_CENTERED = "     （尚未初始化）     "
 
     # 1. Gather ALL final characters & SNR*M frequencies so FontCompiler assigns top-83 to 1-byte compression!
     snr_freq = Counter()
@@ -378,6 +381,7 @@ def build_localized_rom(
     for ent in hexz_data:
         register_text(tr_hexz.get(str(ent["id"]), ent["jp"]))
     register_text(CART_MENU_CENTERED)
+    register_text(UNINIT_POPUP_CENTERED)
     for n, sd in enumerate(snr_datas):
         tm = tr_snrs[n]
         for blk in sd["blocks"]:
@@ -414,6 +418,7 @@ def build_localized_rom(
     orig_prg = ORIG_PRG.read_bytes()
     patcher = APMainPatcher(orig_prg)
     font_info = patcher.install_fonts(bank0, bank1)
+    patcher.install_op08_margin_hook()
 
     in_place_cnt = 0
     reloc_cnt = 0
@@ -467,6 +472,9 @@ def build_localized_rom(
     # Center save-media menu row 1 (VA 0x0028B0D0) without adding padding to inline '記憶卡' strings
     cart_centered_va = patcher.alloc_tail(fc.encode_prg_str(CART_MENU_CENTERED) + b"\x00", align=4)
     patcher.write_at_va(0x0028B0D0, struct.pack(">I", cart_centered_va))
+    # Center uninitialized popup line 3 (VA 0x0024609C) without indenting left-aligned ro_0645a8 at 0x00244AAC
+    uninit_centered_va = patcher.alloc_tail(fc.encode_prg_str(UNINIT_POPUP_CENTERED) + b"\x00", align=4)
+    patcher.write_at_va(0x0024609C, struct.pack(">I", uninit_centered_va))
 
     # 4. Repack DMES.E2 (and update hardcoded u16 size @ AP_MAIN 0x018AA6 if needed!)
     new_dmes = repack_dmes(dmes_data, tr_dmes, fc.encode_prg_str, fc.encode_prg_str("　"))

@@ -67,6 +67,9 @@ def test_translations():
             if "\\" in tc:
                 bs_leaks += 1
             errs = v.check_string(jp, tc, check_printf=check_printf, is_snr=is_snr)
+            if eid == "ro_0647e4" and tc == "\u3000":
+                # JP topic particle 'は' omitted in TC ('本機記憶庫' + next line) while keeping 2-col alignment
+                errs = [e for e in errs if e != "empty translation"]
             if errs:
                 errors.append((eid, errs, tc[:40]))
         stats[name] = (len(expected_pairs) - missing, len(expected_pairs), len(errors), bs_leaks)
@@ -149,6 +152,18 @@ def test_translations():
                                 layout_errs.append(f"{eid} L{li} width {vlen(s)} > 15: {s!r}")
                             if li > 0 and s and s[0] in open_q and (li % 3 != 0):
                                 layout_errs.append(f"{eid} L{li} misaligned opener {s[0]!r}")
+                elif r.get("opcode") == "0x08":
+                    eid = r["id"]
+                    lines = tr[eid].replace("\r\n", "\n").split("\n")
+                    for li, s in enumerate(lines):
+                        if vlen(s) > 17.0 + 1e-6:
+                            layout_errs.append(f"{eid} Op08 L{li} width {vlen(s)} > 17: {s!r}")
+                    # Multi-page Op 0x08 boxes must keep page boundaries aligned to 6 lines
+                    if len(lines) > 6:
+                        jp_lines = r["jp"].replace("\r\n", "\n").split("\n")
+                        if len(jp_lines) > 6 and not jp_lines[6].strip("\u3000 "):
+                            if lines[6].strip("\u3000 "):
+                                layout_errs.append(f"{eid} Op08 page 2 missing top margin at L6: {lines[6]!r}")
     for b in ip_ext:
         for e in b["entries"]:
             eid = e["id"]
@@ -179,7 +194,30 @@ def test_translations():
                     layout_errs.append(f"{eid} L{li} item_desc width {vlen(s)} > 18: {s!r}")
 
     assert not layout_errs, f"Layout/pagination invariant violations ({len(layout_errs)}): {layout_errs[:5]}"
-    print(f"  PASS Layout/Paging: 0 overflows (<=15/18 chars), 0 misaligned 3-line page breaks!")
+    print(f"  PASS Layout/Paging: 0 overflows (<=15/18 chars), 0 misaligned 3-line/6-line page breaks!")
+
+    # Save/Load fixed-X box centering invariants (half-width columns; %02u/%s expand to 2 cols at runtime)
+    def sl_cols(s: str) -> int:
+        s2 = s.replace("%02u", "01").replace("%s", "的")
+        return sum(1 if ord(c) < 0x80 else 2 for c in s2)
+
+    sl_expected = {
+        "ro_0644d8": 14, "ro_0644e8": 14,
+        "ro_0644f8": 20, "ro_064510": 20,
+        "ro_064534": 24, "ro_064550": 24,
+        "ro_0646a8": 32, "ro_0646cc": 32,
+        "ro_064760": 24, "ro_064780": 22, "ro_06479c": 22, "ro_0647b4": 22, "ro_0647cc": 22,
+        "ro_0647e4": 2, "ro_0647e8": 22, "ro_064848": 22, "ro_064860": 22, "ro_0648ac": 22,
+        "ro_0648e8": 24, "ro_064904": 24, "ro_064920": 24, "ro_06493c": 24, "ro_064958": 24,
+        "ro_064974": 24, "ro_064990": 24, "ro_0649dc": 8, "ro_064a8c": 6, "ro_064a94": 6,
+        "ro_064b80": 26, "ro_064b9c": 26, "ro_064bb8": 26, "ro_064bd4": 26, "ro_064bf0": 26,
+        "ro_064c24": 22, "ro_064d40": 24, "ro_064d5c": 24,
+    }
+    for k, exp_w in sl_expected.items():
+        got_w = sl_cols(ro_tr[k])
+        assert got_w == exp_w, f"Save/Load UI {k} runtime width {got_w} != {exp_w}: {ro_tr[k]!r}"
+    assert sl_cols(ex_tr["ro_0644a0"]) == 10, f"ro_0644a0 width != 10: {ex_tr['ro_0644a0']!r}"
+    print(f"  PASS Save/Load UI : all {len(sl_expected) + 1} centered dialog/slot widths exact!")
     print(f"  TOTAL TRANSLATED: {tot_done:,}/{tot_all:,} strings (100.00%)\n")
 
 
@@ -271,6 +309,13 @@ def test_sh2_all_glyphs():
     cm_data = json.loads((ROOT / "build/full_tc_charmap.json").read_text(encoding="utf-8"))
     fc = FontCompiler()
 
+    # %w runtime formatter (VA 0x0021BF82 / 0x00208B68) emits hardcoded Shift-JIS 0x824F..0x8258 for ０..９!
+    for d in range(10):
+        fw_digit = chr(0xFF10 + d)
+        exp_hex = f"0x{0x824F + d:04X}"
+        got_hex = cm_data["char_to_code"].get(fw_digit)
+        assert got_hex == exp_hex, f"Full-width digit {fw_digit!r} mapped to {got_hex}, MUST be {exp_hex} for %w!"
+
     checked = 0
     shadow_clipped = 0
     for ch, code_hex in cm_data["char_to_code"].items():
@@ -292,7 +337,89 @@ def test_sh2_all_glyphs():
         assert ptr_va == b0_va, f"Fallback for 0x{bad_code:04X} returned 0x{ptr_va:08X}, expected 0x{b0_va:08X}"
 
     assert shadow_clipped == 0, f"{shadow_clipped} glyphs touch row 15 or col 15!"
-    print(f"  PASS SH-2 CPU Hook: verified ALL {checked:,} glyphs + 3 edge codes, 0 shadow clips!\n")
+
+    # Verify Op 0x08 +8px margin hook @ VA 0x0021B520..0x0021B53B via SH-2 execution across all 5 window types!
+    tramp_off = 0x0021B520 - PRG_BASE
+    assert new_prg[tramp_off : tramp_off + 4] == bytes.fromhex("D301432B"), "Op 0x08 margin trampoline missing!"
+    hook_va = struct.unpack(">I", new_prg[tramp_off + 8 : tramp_off + 12])[0]
+    assert 0x002EB400 <= hook_va < 0x002FF800, f"Op 0x08 margin hook VA out of range: 0x{hook_va:08X}"
+    # Execute hook machine code directly (stop when pc reaches 0x0021B53C)
+    def exec_margin_hook(has_portrait: int, box_h: int, box_x_tiles: int, portrait_side: int) -> int:
+        mem = bytearray(new_prg)
+        sp = PRG_BASE + 0x0D0000  # scratch stack inside .bss copy
+        if len(mem) < 0x0D0100:
+            mem.extend(b"\x00" * (0x0D0100 - len(mem)))
+        def w32(va, val): struct.pack_into(">I", mem, va - PRG_BASE, val & 0xFFFFFFFF)
+        def r32(va): return struct.unpack_from(">I", mem, va - PRG_BASE)[0]
+        def r16(va): return struct.unpack_from(">H", mem, va - PRG_BASE)[0]
+        w32(sp + 0, 0xDEADBEEF)
+        w32(sp + 4, has_portrait)
+        w32(sp + 8, box_h)
+        w32(sp + 20, box_x_tiles)
+        w32(sp + 24, portrait_side)
+        regs = [0] * 16
+        regs[15] = sp
+        pc = 0x0021B520
+        T = 0
+        for _ in range(40):
+            if pc == 0x0021B53C:
+                return r32(sp + 0)
+            op = r16(pc)
+            hi, n, m, lo = (op >> 12) & 0xF, (op >> 8) & 0xF, (op >> 4) & 0xF, op & 0xF
+            imm = op & 0xFF
+            simm = imm - 256 if imm >= 128 else imm
+            npc = pc + 2
+            if op == 0x0009:
+                pass
+            elif hi == 0xE:
+                regs[n] = simm & 0xFFFFFFFF
+            elif hi == 0x5:
+                regs[n] = r32(regs[m] + lo * 4)
+            elif hi == 0x2 and lo == 2:
+                w32(regs[n], regs[m])
+            elif hi == 0x2 and lo == 8:
+                T = 1 if (regs[n] & regs[m]) == 0 else 0
+            elif hi == 0x3 and lo == 0xC:
+                regs[n] = (regs[n] + regs[m]) & 0xFFFFFFFF
+            elif hi == 0x3 and lo == 7:
+                a = regs[n] - (1 << 32) if regs[n] >= (1 << 31) else regs[n]
+                b = regs[m] - (1 << 32) if regs[m] >= (1 << 31) else regs[m]
+                T = 1 if a > b else 0
+            elif hi == 0xD:
+                ea = (pc & ~3) + 4 + imm * 4
+                regs[n] = r32(ea)
+            elif hi == 0x8 and n == 9:
+                if T: npc = pc + 4 + simm * 2
+            elif hi == 0x8 and n == 0xD:
+                if T:
+                    # execute delay slot first
+                    dop = r16(pc + 2)
+                    assert (dop >> 12) == 0xE
+                    dimm = dop & 0xFF
+                    regs[(dop >> 8) & 0xF] = (dimm - 256 if dimm >= 128 else dimm) & 0xFFFFFFFF
+                    npc = pc + 4 + simm * 2
+            elif hi == 0xA:
+                d = op & 0xFFF
+                d = d - 0x1000 if d >= 0x800 else d
+                dop = r16(pc + 2)
+                assert (dop >> 12) == 0xE
+                dimm = dop & 0xFF
+                regs[(dop >> 8) & 0xF] = (dimm - 256 if dimm >= 128 else dimm) & 0xFFFFFFFF
+                npc = pc + 4 + d * 2
+            elif hi == 0x4 and (op & 0xFF) == 0x2B:
+                assert r16(pc + 2) == 0x0009
+                npc = regs[n]
+            else:
+                raise AssertionError(f"Unexpected op 0x{op:04X} at 0x{pc:08X}")
+            pc = npc
+        raise AssertionError("Op 0x08 margin hook did not reach 0x0021B53C")
+
+    assert exec_margin_hook(1, 80, 1, 1) == 8, "Portrait left (style[4]) must stay tile_x=8!"
+    assert exec_margin_hook(1, 80, 1, 0) == 2, "Portrait right (style[3]) must stay tile_x=2!"
+    assert exec_margin_hook(0, 80, 1, 0) == 2, "Small town box (style[2], h=80) must stay tile_x=2!"
+    assert exec_margin_hook(0, 112, 1, 0) == 3, "Big Op 0x08 box (style[1], h=112) must shift to tile_x=3 (+8px)!"
+    assert exec_margin_hook(0, 128, 1, 0) == 3, "Big Op 0x08 box (style[0], h=128) must shift to tile_x=3 (+8px)!"
+    print(f"  PASS SH-2 CPU Hook: verified ALL {checked:,} glyphs + 3 edge codes + Op 0x08 margin hook (5/5 paths)!\n")
 
 
 def test_disc_image(base_name: str):

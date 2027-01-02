@@ -340,5 +340,53 @@ class APMainPatcher:
             "tail_free_bytes": TAIL_LIMIT_VA - self.tail_cursor_va,
         }
 
+    def install_op08_margin_hook(self) -> dict:
+        """
+        Shift text cursor X by +1 tile (+8 px: x=16 -> x=24, L_pad 1px -> 9px) ONLY for
+        portrait-less big narration boxes (Op 0x08 style[0] h=128 & style[1] h=112, i.e. box_h > 96).
+        Paired with 17 full-width chars/line (24 + 17*16 - 2 = 294 px inside [15..304]),
+        this yields symmetric 9 px left / 10 px right padding while leaving portrait dialogues
+        (style[3]/[4]) and 3-line town/camp boxes (style[2], IP.E2, h=80) 100% untouched.
+
+        Hooks VA 0x0021B520..0x0021B53B (28 bytes, zero external branch targets) inside
+        draw_text_window (0x0021B34A); uses only scratch r1, r2, r3 and returns to 0x0021B53C.
+        """
+        hook_code = struct.pack(
+            ">22HI",
+            0x51F1,  # +0x00: mov.l @(4, r15), r1    ; has_portrait
+            0x2118,  # +0x02: tst r1, r1
+            0x8905,  # +0x04: bt +0x12 (no_portrait)
+            0x51F6,  # +0x06: mov.l @(24, r15), r1   ; portrait_side
+            0x2118,  # +0x08: tst r1, r1
+            0x8D08,  # +0x0A: bt/s +0x1E (done)
+            0xE201,  # +0x0C: mov #1, r2             ; portrait on right -> +1 tile
+            0xA006,  # +0x0E: bra +0x1E (done)
+            0xE207,  # +0x10: mov #7, r2             ; portrait on left -> +7 tiles
+            # no_portrait (+0x12):
+            0x51F2,  # +0x12: mov.l @(8, r15), r1    ; box_h (80 / 112 / 128)
+            0xE260,  # +0x14: mov #96, r2            ; threshold between 80 and 112
+            0x3127,  # +0x16: cmp/gt r2, r1          ; T = (box_h > 96)
+            0x8D01,  # +0x18: bt/s +0x1E (done)
+            0xE202,  # +0x1A: mov #2, r2             ; big Op 0x08 box -> +2 tiles (+8px)
+            0xE201,  # +0x1C: mov #1, r2             ; small box (h <= 96) -> +1 tile
+            # done (+0x1E):
+            0x53F5,  # +0x1E: mov.l @(20, r15), r3   ; box_x >> 3
+            0x323C,  # +0x20: add r3, r2             ; tile_x
+            0x2F22,  # +0x22: mov.l r2, @r15         ; store tile_x
+            0xD301,  # +0x24: mov.l @(+0x2C), r3     ; return VA 0x0021B53C
+            0x432B,  # +0x26: jmp @r3
+            0x0009,  # +0x28: nop
+            0x0009,  # +0x2A: nop
+            0x0021B53C,  # +0x2C: .long 0x0021B53C
+        )
+        hook_va = self.alloc_tail(hook_code, align=4)
+        # Verify original bytes at 0x0021B520 before patching
+        orig_head = self.buf[0x0021B520 - PRG_BASE : 0x0021B526 - PRG_BASE]
+        assert orig_head == bytes.fromhex("51F121188906"), f"Unexpected bytes at 0x0021B520: {orig_head.hex()}"
+        trampoline = struct.pack(">HHHHI8H", 0xD301, 0x432B, 0x0009, 0x0009, hook_va, *([0x0009] * 8))
+        assert len(trampoline) == 28
+        self.write_at_va(0x0021B520, trampoline)
+        return {"op08_margin_hook_va": hex(hook_va)}
+
     def get_bytes(self) -> bytes:
         return bytes(self.buf)
